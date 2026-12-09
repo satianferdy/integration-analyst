@@ -1,0 +1,413 @@
+openapi: 3.1.2
+info:
+  title: API Pengajuan Pinjaman PT XYZ
+  version: 1.0.0
+  description: |
+    Kontrak aplikasi mobile untuk mengirim pengajuan dan mengecek status keputusan.
+    Hosting, produk, nominal, dan batas waktu di dokumen ini adalah contoh assessment.
+    Respons API memuat Cache-Control: no-store untuk melindungi data pengajuan.
+servers:
+  - url: https://api.ptxyz.example
+    description: URL ilustrasi
+tags:
+  - name: Pengajuan pinjaman
+paths:
+  /v1/loan-applications:
+    post:
+      tags: [Pengajuan pinjaman]
+      operationId: submitLoanApplication
+      summary: Kirim pengajuan pinjaman
+      description: |
+        Identitas nasabah diambil dari access token. Pengajuan dibuat secara sinkron,
+        sedangkan penilaian kredit berjalan setelah pengajuan tersimpan.
+        Kirim ulang dengan key dan payload yang sama untuk memperoleh respons awal
+        dalam 24 jam sejak pengajuan tersimpan. Gunakan GET untuk status terbaru.
+      security:
+        - customerOAuth: [loan-applications:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoanApplicationRequest'
+            example:
+              productCode: PERSONAL_LOAN
+              requestedAmount: 10000000
+              tenorMonths: 12
+      responses:
+        '201':
+          description: Pengajuan tersimpan atau respons awal dikembalikan saat retry.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              description: Path untuk melihat status pengajuan.
+              schema:
+                type: string
+                format: uri-reference
+              example: /v1/loan-applications/8b07126c-2b07-4bee-8dc9-b8348fb53b17
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanApplicationReceipt'
+              example:
+                applicationId: 8b07126c-2b07-4bee-8dc9-b8348fb53b17
+                status: SUBMITTED
+                submittedAt: '2026-12-08T03:30:00Z'
+          links:
+            statusPengajuan:
+              operationId: getLoanApplication
+              parameters:
+                applicationId: '$response.body#/applicationId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Key sudah dipakai dengan data berbeda, atau request dengan key ini masih diproses.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                differentPayload:
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    code: IDEMPOTENCY_KEY_REUSED
+                    detail: Key sudah dipakai untuk data pengajuan yang berbeda.
+                    traceId: e823cef6-9ff4-464a-8f39-933845bc6380
+                requestInProgress:
+                  value:
+                    type: about:blank
+                    title: Conflict
+                    status: 409
+                    code: REQUEST_IN_PROGRESS
+                    detail: Tunggu sebentar lalu ulangi dengan key dan data yang sama.
+                    traceId: 9e00c907-6459-47a8-a59b-abf8814395a5
+        '415':
+          description: Request body harus menggunakan application/json.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: JSON valid, tetapi data tidak memenuhi aturan pengajuan.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+              example:
+                type: about:blank
+                title: Unprocessable Content
+                status: 422
+                code: VALIDATION_FAILED
+                detail: Periksa data pengajuan.
+                traceId: 236035cd-96b6-43f4-ba56-889ae424ebfc
+                errors:
+                  - pointer: /requestedAmount
+                    code: AMOUNT_OUT_OF_RANGE
+                    message: Nominal harus antara Rp1.000.000 dan Rp25.000.000.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/loan-applications/{applicationId}:
+    get:
+      tags: [Pengajuan pinjaman]
+      operationId: getLoanApplication
+      summary: Cek status pengajuan milik nasabah
+      security:
+        - customerOAuth: [loan-applications:read]
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          description: ID pengajuan dari respons POST.
+          schema:
+            $ref: '#/components/schemas/ApplicationId'
+      responses:
+        '200':
+          description: Status pengajuan saat ini, termasuk keputusan bila sudah tersedia.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanApplication'
+              examples:
+                underReview:
+                  value:
+                    applicationId: 8b07126c-2b07-4bee-8dc9-b8348fb53b17
+                    productCode: PERSONAL_LOAN
+                    requestedAmount: 10000000
+                    currency: IDR
+                    tenorMonths: 12
+                    status: UNDER_REVIEW
+                    submittedAt: '2026-12-08T03:30:00Z'
+                    statusUpdatedAt: '2026-12-08T03:31:00Z'
+                rejected:
+                  value:
+                    applicationId: 8b07126c-2b07-4bee-8dc9-b8348fb53b17
+                    productCode: PERSONAL_LOAN
+                    requestedAmount: 10000000
+                    currency: IDR
+                    tenorMonths: 12
+                    status: REJECTED
+                    submittedAt: '2026-12-08T03:30:00Z'
+                    statusUpdatedAt: '2026-12-08T04:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Pengajuan tidak ditemukan atau bukan milik nasabah yang login.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    customerOAuth:
+      type: oauth2
+      description: Authorization Code dengan PKCE S256 untuk aplikasi mobile.
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.ptxyz.example/oauth2/authorize
+          tokenUrl: https://auth.ptxyz.example/oauth2/token
+          scopes:
+            loan-applications:write: Mengirim pengajuan.
+            loan-applications:read: Membaca pengajuan milik sendiri.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Buat satu key acak per pengajuan. Pakai kembali key ini saat mengulang pengajuan yang sama.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{16,128}$'
+      example: c0248e6e-935a-41e7-8846-8c9047944c09
+  headers:
+    NoStore:
+      required: true
+      description: Respons memuat informasi yang tidak boleh disimpan di cache.
+      schema:
+        type: string
+        const: no-store
+    RetryAfter:
+      required: true
+      description: Jumlah detik minimum sebelum permintaan boleh diulang.
+      schema:
+        type: integer
+        minimum: 1
+      example: 30
+  responses:
+    BadRequest:
+      description: JSON tidak bisa dibaca, header wajib hilang atau tidak valid, atau format ID path salah.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Access token tidak ada, kedaluwarsa, atau tidak valid.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+          example: 'Bearer realm="loan-applications"'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Access token valid tetapi tidak punya scope yang dibutuhkan endpoint.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+          example: 'Bearer error="insufficient_scope"'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Batas permintaan terlampaui.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Gangguan internal. Jika POST perlu diulang, gunakan key dan payload yang sama.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unavailable:
+      description: API sementara tidak dapat menerima pengajuan atau membaca status.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    ApplicationId:
+      type: string
+      format: uuid
+    ProductCode:
+      type: string
+      const: PERSONAL_LOAN
+    RequestedAmount:
+      type: integer
+      minimum: 1000000
+      maximum: 25000000
+      description: Nominal rupiah dalam bilangan bulat, tanpa pemisah atau pecahan.
+    TenorMonths:
+      type: integer
+      enum: [6, 12, 18, 24]
+    LoanApplicationRequest:
+      type: object
+      required: [productCode, requestedAmount, tenorMonths]
+      additionalProperties: false
+      properties:
+        productCode:
+          $ref: '#/components/schemas/ProductCode'
+        requestedAmount:
+          $ref: '#/components/schemas/RequestedAmount'
+        tenorMonths:
+          $ref: '#/components/schemas/TenorMonths'
+    LoanApplicationReceipt:
+      type: object
+      required: [applicationId, status, submittedAt]
+      properties:
+        applicationId:
+          $ref: '#/components/schemas/ApplicationId'
+        status:
+          type: string
+          const: SUBMITTED
+        submittedAt:
+          type: string
+          format: date-time
+          description: Waktu pengajuan tersimpan dalam UTC.
+    LoanApplication:
+      type: object
+      required: [applicationId, productCode, requestedAmount, currency, tenorMonths, status, submittedAt, statusUpdatedAt]
+      properties:
+        applicationId:
+          $ref: '#/components/schemas/ApplicationId'
+        productCode:
+          $ref: '#/components/schemas/ProductCode'
+        requestedAmount:
+          $ref: '#/components/schemas/RequestedAmount'
+        currency:
+          type: string
+          const: IDR
+        tenorMonths:
+          $ref: '#/components/schemas/TenorMonths'
+        status:
+          type: string
+          enum: [SUBMITTED, UNDER_REVIEW, APPROVED, REJECTED]
+        submittedAt:
+          type: string
+          format: date-time
+        statusUpdatedAt:
+          type: string
+          format: date-time
+          description: Waktu status terakhir berubah dalam UTC.
+    Problem:
+      type: object
+      required: [type, title, status, code, traceId]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+          description: Frasa standar untuk kode status HTTP.
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          description: Kode stabil untuk logika aplikasi.
+        detail:
+          type: string
+        traceId:
+          type: string
+          format: uuid
+          description: ID penelusuran yang aman dibagikan ke tim bantuan.
+    ValidationProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          required: [errors]
+          properties:
+            status:
+              const: 422
+            code:
+              const: VALIDATION_FAILED
+            errors:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [pointer, code, message]
+                properties:
+                  pointer:
+                    type: string
+                    description: JSON Pointer ke bagian request yang perlu diperbaiki.
+                  code:
+                    type: string
+                  message:
+                    type: string
